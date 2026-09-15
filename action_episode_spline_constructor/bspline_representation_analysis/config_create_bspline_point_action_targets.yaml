@@ -1,0 +1,28 @@
+dataset_root: D:/Robot-Origami-Challenge/Competition_Paper_Reprocessed_Dataset
+episodes_subdir: episodes
+arrays_subdir: arrays
+num_workers: 1
+max_episodes: null
+progress_update_every_samples: 128
+
+input:
+  local_target_npz_name: local_delta_action_cubic_knotspans10.npz
+  local_target_index_name: local_delta_action_cubic_knotspans10_index.parquet
+
+representation:
+  degree: 3
+  expected_control_points: 13
+  expected_knot_spans: 10
+  action_dim: 65
+  midpoint_spans_1based: [1, 4, 7, 10]
+  sort_phase_points: true
+  width_logit_eps: 1.0e-8
+  duplicate_tolerance: 1.0e-10
+  rank_tolerance: 1.0e-10
+
+output:
+  target_npz_name: local_delta_action_bspline_points_knotspans10.npz
+  target_index_name: local_delta_action_bspline_points_knotspans10_index.parquet
+  use_compressed_npz: false
+  overwrite: false
+  skip_existing: true

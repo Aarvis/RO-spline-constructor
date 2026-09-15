@@ -51,6 +51,10 @@ class Config:
     percentiles: tuple[float, ...]
     absolute_error_percentiles: tuple[float, ...]
     histogram_metric: str
+    analyze_local_delta_knot_widths: bool
+    local_delta_npz_name: str
+    expected_local_knot_spans: int
+    local_knot_width_percentiles: tuple[float, ...]
     output_dir: Path
     overwrite: bool
     raw: dict[str, Any]
@@ -68,6 +72,7 @@ def load_config(args: argparse.Namespace) -> Config:
     raw = yaml.safe_load(args.config.read_text(encoding="utf-8")) or {}
     input_cfg = raw.get("input", {})
     analysis = raw.get("analysis", {})
+    local_delta_cfg = raw.get("local_delta_targets", {})
     output = raw.get("output", {})
     roots = tuple(Path(value).expanduser().resolve() for value in raw.get("spline_run_roots", []))
     if not roots:
@@ -102,6 +107,16 @@ def load_config(args: argparse.Namespace) -> Config:
             for value in analysis.get("absolute_error_percentiles", [0, 1, 5, 25, 50, 75, 95, 99, 99.9, 100])
         ),
         histogram_metric=str(analysis.get("histogram_metric", "frames_inclusive")),
+        analyze_local_delta_knot_widths=bool(local_delta_cfg.get("analyze_knot_widths", True)),
+        local_delta_npz_name=str(local_delta_cfg.get("npz_name", "local_delta_action_cubic_knotspans10.npz")),
+        expected_local_knot_spans=int(local_delta_cfg.get("expected_knot_spans", 10)),
+        local_knot_width_percentiles=tuple(
+            float(value)
+            for value in local_delta_cfg.get(
+                "knot_width_percentiles",
+                [0, 1, 2, 5, 10, 15, 25, 50, 75, 85, 90, 95, 97, 98, 99, 99.9, 99.99, 100],
+            )
+        ),
         output_dir=Path(output["output_dir"]).expanduser().resolve(),
         overwrite=bool(args.overwrite or output.get("overwrite", False)),
         raw=raw,
@@ -237,10 +252,18 @@ def describe(values: np.ndarray, percentiles: Iterable[float]) -> dict[str, floa
     values = np.asarray(values, dtype=np.float64)
     result: dict[str, float | int] = {"count": int(values.size)}
     if not values.size:
-        result.update({"mean": math.nan, "std": math.nan})
+        result.update({"min": math.nan, "max": math.nan, "mean": math.nan, "median": math.nan, "std": math.nan})
         result.update({f"p{value:g}".replace(".", "_"): math.nan for value in percentiles})
         return result
-    result.update({"mean": float(np.mean(values)), "std": float(np.std(values))})
+    result.update(
+        {
+            "min": float(np.min(values)),
+            "max": float(np.max(values)),
+            "mean": float(np.mean(values)),
+            "median": float(np.median(values)),
+            "std": float(np.std(values)),
+        }
+    )
     result.update(
         {
             f"p{percentile:g}".replace(".", "_"): float(value)
@@ -251,7 +274,9 @@ def describe(values: np.ndarray, percentiles: Iterable[float]) -> dict[str, floa
 
 
 def print_distribution(label: str, payload: dict[str, Any], percentiles: Iterable[float]) -> None:
-    keys = ["count", "mean", "std"] + [f"p{value:g}".replace(".", "_") for value in percentiles]
+    keys = ["count", "min", "max", "mean", "median", "std"] + [
+        f"p{value:g}".replace(".", "_") for value in percentiles
+    ]
     values = []
     for key in keys:
         value = payload.get(key)
@@ -262,6 +287,72 @@ def print_distribution(label: str, payload: dict[str, Any], percentiles: Iterabl
         else:
             values.append(f"{key}={float(value):.6g}")
     print(f"{label}: {', '.join(values)}")
+
+
+def local_delta_npz_path(run: RunRoot, episode_uid: str, cfg: Config) -> Path:
+    return run.root / cfg.episodes_subdir / episode_uid / cfg.arrays_subdir / cfg.local_delta_npz_name
+
+
+def load_local_knot_widths(run: RunRoot, episode_uid: str, degree: int, cfg: Config) -> dict[str, Any]:
+    path = local_delta_npz_path(run, episode_uid, cfg)
+    if not path.is_file():
+        raise FileNotFoundError(f"{run.name}/{episode_uid}: missing local delta target NPZ: {path}")
+
+    with np.load(path, allow_pickle=False) as data:
+        required = {"local_knots", "local_knot_offsets"}
+        missing = sorted(required.difference(data.files))
+        if missing:
+            raise KeyError(f"{run.name}/{episode_uid}: {path.name} lacks keys {missing}")
+        local_knots = np.asarray(data["local_knots"], dtype=np.float64)
+        offsets = np.asarray(data["local_knot_offsets"], dtype=np.int64)
+        local_degree = int(np.asarray(data["local_degree"]).reshape(-1)[0]) if "local_degree" in data else degree
+
+    if offsets.ndim != 1 or offsets.size < 1:
+        raise ValueError(f"{run.name}/{episode_uid}: local_knot_offsets must be 1D and non-empty.")
+    if offsets[0] != 0 or np.any(offsets[1:] < offsets[:-1]) or offsets[-1] != local_knots.size:
+        raise ValueError(f"{run.name}/{episode_uid}: invalid local_knot_offsets for {path}.")
+
+    sample_count = int(offsets.size - 1)
+    width_rows: list[np.ndarray] = []
+    repeated_knot_counts = []
+    total_knot_counts = []
+    unique_knot_counts = []
+    for sample_index in range(sample_count):
+        start, end = offsets[sample_index : sample_index + 2]
+        sample_knots = local_knots[start:end]
+        if sample_knots.size < 2:
+            raise ValueError(f"{run.name}/{episode_uid}: sample {sample_index} has fewer than two knots.")
+        if not np.all(np.isfinite(sample_knots)):
+            raise ValueError(f"{run.name}/{episode_uid}: sample {sample_index} contains non-finite knots.")
+        unique_knots = np.unique(sample_knots)
+        widths = np.diff(unique_knots)
+        if cfg.expected_local_knot_spans > 0 and widths.size != cfg.expected_local_knot_spans:
+            raise ValueError(
+                f"{run.name}/{episode_uid}: sample {sample_index} has {widths.size} unique knot spans, "
+                f"expected {cfg.expected_local_knot_spans}."
+            )
+        if widths.size and np.min(widths) <= 0.0:
+            raise ValueError(f"{run.name}/{episode_uid}: sample {sample_index} has non-positive knot width.")
+        width_rows.append(widths.astype(np.float64, copy=False))
+        total_knot_counts.append(int(sample_knots.size))
+        unique_knot_counts.append(int(unique_knots.size))
+        repeated_knot_counts.append(int(sample_knots.size - unique_knots.size))
+
+    if width_rows:
+        width_matrix = np.stack(width_rows, axis=0)
+    else:
+        width_matrix = np.empty((0, max(cfg.expected_local_knot_spans, 0)), dtype=np.float64)
+    width_sums = np.sum(width_matrix, axis=1) if width_matrix.size else np.empty(0, dtype=np.float64)
+    return {
+        "path": path,
+        "degree": local_degree,
+        "sample_count": sample_count,
+        "widths": width_matrix,
+        "width_sums": width_sums,
+        "total_knot_counts": np.asarray(total_knot_counts, dtype=np.int64),
+        "unique_knot_counts": np.asarray(unique_knot_counts, dtype=np.int64),
+        "repeated_knot_counts": np.asarray(repeated_knot_counts, dtype=np.int64),
+    }
 
 
 def knot_pair_table(run_name: str, episode_uid: str, metadata: dict[str, Any], intermediate_count: int, method: str) -> pd.DataFrame:
@@ -333,6 +424,10 @@ def main() -> int:
     error_episode_dimension_rows: list[dict[str, Any]] = []
     frame_mae_values: dict[tuple[str, int], list[np.ndarray]] = defaultdict(list)
     frame_max_abs_dimension_error_values: dict[tuple[str, int], list[np.ndarray]] = defaultdict(list)
+    local_knot_width_values: dict[tuple[str, int], list[np.ndarray]] = defaultdict(list)
+    local_knot_width_by_span_values: dict[tuple[str, int, int], list[np.ndarray]] = defaultdict(list)
+    local_knot_width_per_sample_values: dict[tuple[str, int, str], list[np.ndarray]] = defaultdict(list)
+    local_knot_width_episode_rows: list[dict[str, Any]] = []
 
     run_splines = [(run, discover_episode_splines(run, cfg)) for run in runs]
     total_episodes = sum(len(splines) for _, splines in run_splines)
@@ -391,6 +486,65 @@ def main() -> int:
                         error_episode_dimension_rows.append(
                             {**dimension_base, **describe(values[:, dimension], cfg.absolute_error_percentiles)}
                         )
+                if cfg.analyze_local_delta_knot_widths:
+                    knot_width_payload = load_local_knot_widths(run, episode_uid, metadata["degree"], cfg)
+                    local_degree = int(knot_width_payload["degree"])
+                    widths = np.asarray(knot_width_payload["widths"], dtype=np.float64)
+                    width_sums = np.asarray(knot_width_payload["width_sums"], dtype=np.float64)
+                    base = {
+                        "run_name": run.name,
+                        "episode_uid": episode_uid,
+                        "degree": local_degree,
+                        "local_target_npz_name": cfg.local_delta_npz_name,
+                        "expected_knot_spans": cfg.expected_local_knot_spans,
+                        "num_local_splines": int(widths.shape[0]),
+                        "num_width_values": int(widths.size),
+                    }
+                    if widths.size:
+                        local_knot_width_values[(run.name, local_degree)].append(widths.reshape(-1))
+                        for span_index in range(widths.shape[1]):
+                            local_knot_width_by_span_values[(run.name, local_degree, span_index)].append(
+                                widths[:, span_index]
+                            )
+                        per_sample_metrics = {
+                            "per_sample_min_width": np.min(widths, axis=1),
+                            "per_sample_max_width": np.max(widths, axis=1),
+                            "per_sample_mean_width": np.mean(widths, axis=1),
+                            "per_sample_median_width": np.median(widths, axis=1),
+                            "per_sample_width_std": np.std(widths, axis=1),
+                            "per_sample_width_sum": width_sums,
+                            "per_sample_abs_sum_error": np.abs(width_sums - 1.0),
+                        }
+                        for metric, values in per_sample_metrics.items():
+                            local_knot_width_per_sample_values[(run.name, local_degree, metric)].append(values)
+                    local_knot_width_episode_rows.append(
+                        {
+                            **base,
+                            "source_npz_path": str(knot_width_payload["path"]),
+                            "width_sum_max_abs_error": float(np.max(np.abs(width_sums - 1.0)))
+                            if width_sums.size
+                            else math.nan,
+                            "total_knot_count_min": int(np.min(knot_width_payload["total_knot_counts"]))
+                            if knot_width_payload["total_knot_counts"].size
+                            else 0,
+                            "total_knot_count_max": int(np.max(knot_width_payload["total_knot_counts"]))
+                            if knot_width_payload["total_knot_counts"].size
+                            else 0,
+                            "unique_knot_count_min": int(np.min(knot_width_payload["unique_knot_counts"]))
+                            if knot_width_payload["unique_knot_counts"].size
+                            else 0,
+                            "unique_knot_count_max": int(np.max(knot_width_payload["unique_knot_counts"]))
+                            if knot_width_payload["unique_knot_counts"].size
+                            else 0,
+                            "repeated_knot_count_min": int(np.min(knot_width_payload["repeated_knot_counts"]))
+                            if knot_width_payload["repeated_knot_counts"].size
+                            else 0,
+                            "repeated_knot_count_max": int(np.max(knot_width_payload["repeated_knot_counts"]))
+                            if knot_width_payload["repeated_knot_counts"].size
+                            else 0,
+                            **describe(widths.reshape(-1), cfg.local_knot_width_percentiles),
+                        }
+                    )
                 overall.update(1)
 
     episode_df = pd.DataFrame(episode_rows)
@@ -496,6 +650,58 @@ def main() -> int:
                 **describe(np.concatenate(arrays), cfg.absolute_error_percentiles),
             }
         )
+    local_knot_width_distribution_rows = []
+    for (run_name, degree), arrays in tqdm(
+        sorted(local_knot_width_values.items()),
+        desc="Summarize local knot widths",
+        unit="run",
+        dynamic_ncols=True,
+        disable=not cfg.analyze_local_delta_knot_widths,
+    ):
+        local_knot_width_distribution_rows.append(
+            {
+                "run_name": run_name,
+                "degree": degree,
+                "metric": "local_knot_width_all_spans_all_samples",
+                "expected_knot_spans": cfg.expected_local_knot_spans,
+                **describe(np.concatenate(arrays), cfg.local_knot_width_percentiles),
+            }
+        )
+    local_knot_width_by_span_distribution_rows = []
+    for (run_name, degree, span_index), arrays in tqdm(
+        sorted(local_knot_width_by_span_values.items()),
+        desc="Summarize local knot widths by span",
+        unit="span",
+        dynamic_ncols=True,
+        disable=not cfg.analyze_local_delta_knot_widths,
+    ):
+        local_knot_width_by_span_distribution_rows.append(
+            {
+                "run_name": run_name,
+                "degree": degree,
+                "span_index": span_index,
+                "metric": "local_knot_width_by_span_index",
+                "expected_knot_spans": cfg.expected_local_knot_spans,
+                **describe(np.concatenate(arrays), cfg.local_knot_width_percentiles),
+            }
+        )
+    local_knot_width_per_sample_distribution_rows = []
+    for (run_name, degree, metric), arrays in tqdm(
+        sorted(local_knot_width_per_sample_values.items()),
+        desc="Summarize local knot width per-sample stats",
+        unit="metric",
+        dynamic_ncols=True,
+        disable=not cfg.analyze_local_delta_knot_widths,
+    ):
+        local_knot_width_per_sample_distribution_rows.append(
+            {
+                "run_name": run_name,
+                "degree": degree,
+                "metric": metric,
+                "expected_knot_spans": cfg.expected_local_knot_spans,
+                **describe(np.concatenate(arrays), cfg.local_knot_width_percentiles),
+            }
+        )
 
     resolved = dict(cfg.raw)
     resolved["resolved_run_roots"] = [str(run.root) for run in runs]
@@ -509,6 +715,9 @@ def main() -> int:
         "signal_error_distribution": error_distribution_rows,
         "framewise_max_abs_dimension_error_distribution": frame_max_abs_dimension_error_distribution_rows,
         "framewise_mae_65d_distribution": frame_mae_distribution_rows,
+        "local_knot_width_distribution": local_knot_width_distribution_rows,
+        "local_knot_width_by_span_distribution": local_knot_width_by_span_distribution_rows,
+        "local_knot_width_per_sample_distribution": local_knot_width_per_sample_distribution_rows,
     }
     output_writers = [
         ("episode ratios", lambda: episode_df.to_csv(cfg.output_dir / "episode_control_point_frame_ratios.csv", index=False)),
@@ -522,6 +731,10 @@ def main() -> int:
         ("errors per episode dimension", lambda: pd.DataFrame(error_episode_dimension_rows).to_csv(cfg.output_dir / "action_signal_absolute_error_per_episode_dimension.csv", index=False)),
         ("framewise max errors", lambda: pd.DataFrame(frame_max_abs_dimension_error_distribution_rows).to_csv(cfg.output_dir / "framewise_max_abs_dimension_error_distribution.csv", index=False)),
         ("framewise MAE-65D", lambda: pd.DataFrame(frame_mae_distribution_rows).to_csv(cfg.output_dir / "framewise_mae_65d_distribution.csv", index=False)),
+        ("local knot width episodes", lambda: pd.DataFrame(local_knot_width_episode_rows).to_csv(cfg.output_dir / "local_knot_width_per_episode.csv", index=False)),
+        ("local knot width distribution", lambda: pd.DataFrame(local_knot_width_distribution_rows).to_csv(cfg.output_dir / "local_knot_width_distribution.csv", index=False)),
+        ("local knot width by span", lambda: pd.DataFrame(local_knot_width_by_span_distribution_rows).to_csv(cfg.output_dir / "local_knot_width_by_span_distribution.csv", index=False)),
+        ("local knot width per sample", lambda: pd.DataFrame(local_knot_width_per_sample_distribution_rows).to_csv(cfg.output_dir / "local_knot_width_per_sample_distribution.csv", index=False)),
         ("resolved config", lambda: (cfg.output_dir / "resolved_config.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")),
         ("summary", lambda: (cfg.output_dir / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=True, default=json_default), encoding="utf-8")),
     ]
@@ -555,6 +768,18 @@ def main() -> int:
             f"{row['run_name']} degree-{row['degree']} MAE-65D across all dataset frames",
             row,
             cfg.absolute_error_percentiles,
+        )
+    for row in local_knot_width_distribution_rows:
+        print_distribution(
+            f"{row['run_name']} degree-{row['degree']} local knot widths across all local delta splines",
+            row,
+            cfg.local_knot_width_percentiles,
+        )
+    for row in local_knot_width_per_sample_distribution_rows:
+        print_distribution(
+            f"{row['run_name']} degree-{row['degree']} {row['metric']}",
+            row,
+            cfg.local_knot_width_percentiles,
         )
     print(f"Analyzed {len(episode_df)} spline episodes across {len(runs)} run roots.")
     print(f"Wrote analysis outputs to {cfg.output_dir}")

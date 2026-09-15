@@ -1,10 +1,10 @@
 # A root can be a single output run (temp/episodes/...) or a parent holding
 # degree-specific runs (temp2/degree_3/episodes/..., temp2/degree_4/episodes/...).
 spline_run_roots:
-  - D:/Robot-Origami-Challenge/dataset-processing/action_episode_spline_constructor/temp
+  - D:\Robot-Origami-Challenge\Competition_Paper_Reprocessed_Dataset
   # - D:/Robot-Origami-Challenge/dataset-processing/action_episode_spline_constructor/temp2
 
-source_dataset_root: D:/Robot-Origami-Challenge/Competition_Paper_Reprocessed_Dataset
+source_dataset_root: D:\Robot-Origami-Challenge\Competition_Paper_Reprocessed_Dataset
 episodes_subdir: episodes
 arrays_subdir: arrays
 max_episodes: null
@@ -26,6 +26,12 @@ analysis:
   percentiles: [0, 1, 2, 5, 10, 25, 50, 75, 95, 99, 99.9, 100]
   absolute_error_percentiles: [0, 1, 2, 5, 10, 25, 50, 75, 95, 99, 99.9, 99.99, 100]
   histogram_metric: frames_inclusive
+
+local_delta_targets:
+  analyze_knot_widths: true
+  npz_name: local_delta_action_cubic_knotspans10.npz
+  expected_knot_spans: 10
+  knot_width_percentiles: [0, 1, 2, 5, 10, 15, 25, 50, 75, 85, 90, 95, 97, 98, 99, 99.9, 99.99, 100]
 
 output:
   output_dir: D:/Robot-Origami-Challenge/dataset-processing/action_episode_spline_constructor/action_control_point_frame_analysis

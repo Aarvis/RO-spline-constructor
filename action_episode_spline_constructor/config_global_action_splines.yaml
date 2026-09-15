@@ -15,7 +15,7 @@ spline:
 
 output:
   # Set this to null to write each spline next to its source arrays in the dataset.
-  output_dir: E:/Robot-Origami-Challenge/dataset-processing/action_episode_spline_constructor/temp
+  output_dir: E:/Robot-Origami-Challenge/dataset-processing/action_episode_spline_constructor/temp_action
   target_array_name: action_65d.npy
   state_array_name: state_65d.npy
   spline_npz_name: global_action_spline.npz
