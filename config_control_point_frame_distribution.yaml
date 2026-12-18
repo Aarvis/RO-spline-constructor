@@ -1,4 +1,4 @@
-dataset_root: E:\Robot-Origami-Challenge\dataset-processing\reached_state_episode_spline_constructor\temp2 # spline root
+dataset_root: D:\Robot-Origami-Challenge\dataset-processing\reached_state_episode_spline_constructor\temp2_5  #E:\Robot-Origami-Challenge\dataset-processing\reached_state_episode_spline_constructor\temp2 # spline root
 source_dataset_root: D:\Robot-Origami-Challenge\Competition_Paper_Reprocessed_Dataset # original state_65d source
 episodes_subdir: episodes
 arrays_subdir: arrays
@@ -17,7 +17,7 @@ input:
 analysis:
   # "N" means that exactly N unique knots lie strictly inside the pair, so the
   # two endpoint unique-knot indices differ by N + 1.
-  intermediate_control_point_counts: [2, 3, 7, 9, 11, 15, 29, 44, 49, 63]
+  intermediate_control_point_counts: [2, 3, 7, 9, 10, 11, 15, 25, 30, 44, 63]
   rounded_frame_method: nearest
 
   percentiles: [0, 1, 2, 5, 10, 15, 25, 50, 75, 85, 95, 99, 99.9, 100]
@@ -37,8 +37,6 @@ output:
   signal_error_per_episode_csv: signal_absolute_error_per_episode.csv
   signal_error_per_dimension_csv: signal_absolute_error_per_dimension.csv
   signal_error_per_episode_dimension_csv: signal_absolute_error_per_episode_dimension.csv
+  framewise_mae_65d_distribution_csv: framewise_mae_65d_distribution.csv
   summary_json: summary.json
   resolved_config_yaml: resolved_config.yaml
-
-
-

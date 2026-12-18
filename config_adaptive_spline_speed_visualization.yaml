@@ -1,0 +1,49 @@
+# This visualizer reads existing outputs from create_global_reached_state_splines.py.
+# It does not fit a spline again.
+paths:
+  spline_output_dir: E:\Robot-Origami-Challenge\dataset-processing\reached_state_episode_spline_constructor\temp2_5
+  source_dataset_root: D:\Robot-Origami-Challenge\Competition_Paper_Reprocessed_Dataset
+  output_dir: E:\Robot-Origami-Challenge\dataset-processing\reached_state_episode_spline_constructor\adaptive_speed_visualizations
+  episodes_subdir: episodes
+  arrays_subdir: arrays
+  spline_npz_name: global_reached_state_spline.npz
+
+# Use `all` to discover and render every episode containing the configured spline NPZ.
+# Replace with a YAML list to render only selected episodes.
+episodes: all
+
+anchors:
+  # Adds frame 0 and the last state frame around internal_knot_frame_indices.
+  include_episode_endpoints: true
+
+render:
+  # Relative to each source episode directory. Change this camera as needed.
+  video_relative_path: videos/head_left.mp4
+  # `source` retains the camera FPS. Each anchor-to-anchor interval takes one
+  # output-frame interval, so the marker reports the resulting local speed.
+  output_fps: source
+  codec: mp4v
+
+output:
+  save_normal_video: true
+  save_adaptive_video: true
+  save_inverse_video: true
+  save_timeline: true
+  normal_video_name: normal_1x.mp4
+  adaptive_video_name: adaptive_knot_speed.mp4
+  inverse_video_name: inverse_complement_speed.mp4
+  anchor_mapping_name: anchor_mapping.csv
+  timeline_name: knot_speed_timeline.png
+  summary_name: summary.json
+  # Set true only when replacing prior rendered outputs is intended.
+  overwrite: false
+
+# Complementary visualization: original 1x knot intervals are compressed by
+# the adaptive video's average speed, while all intervals already faster than
+# 1x return to normal speed. This is a comparison view, not a mathematical
+# inverse time-warp.
+inverse:
+  base_segment_speed_x: adaptive_average
+  # Tolerates tiny timestamp rounding errors around 1.0x.
+  base_speed_tolerance_x: 0.05
+  compressed_segment_speed_x: 1.0

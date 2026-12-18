@@ -67,6 +67,7 @@ class Config:
     signal_error_per_episode_csv: str
     signal_error_per_dimension_csv: str
     signal_error_per_episode_dimension_csv: str
+    framewise_mae_65d_distribution_csv: str
     summary_json: str
     resolved_config_yaml: str
     raw: dict[str, Any]
@@ -137,6 +138,9 @@ def load_config(args: argparse.Namespace) -> Config:
         signal_error_per_dimension_csv=str(output.get("signal_error_per_dimension_csv", "signal_absolute_error_per_dimension.csv")),
         signal_error_per_episode_dimension_csv=str(
             output.get("signal_error_per_episode_dimension_csv", "signal_absolute_error_per_episode_dimension.csv")
+        ),
+        framewise_mae_65d_distribution_csv=str(
+            output.get("framewise_mae_65d_distribution_csv", "framewise_mae_65d_distribution.csv")
         ),
         summary_json=str(output.get("summary_json", "summary.json")),
         resolved_config_yaml=str(output.get("resolved_config_yaml", "resolved_config.yaml")),
@@ -405,6 +409,7 @@ def ensure_output_targets(cfg: Config) -> None:
         cfg.signal_error_per_episode_csv,
         cfg.signal_error_per_dimension_csv,
         cfg.signal_error_per_episode_dimension_csv,
+        cfg.framewise_mae_65d_distribution_csv,
         cfg.summary_json,
         cfg.resolved_config_yaml,
     ]
@@ -441,6 +446,7 @@ def main() -> None:
     signal_error_by_dimension: dict[str, list[np.ndarray]] = defaultdict(list)
     signal_error_per_episode_rows: list[dict[str, Any]] = []
     signal_error_per_episode_dimension_rows: list[dict[str, Any]] = []
+    framewise_mae_65d_chunks: list[np.ndarray] = []
 
     with tqdm(episode_splines, desc="Analyze knot-span frame distributions", unit="episode", dynamic_ncols=True) as episode_progress:
         for episode_index, (episode_uid, spline_path) in enumerate(episode_progress, start=1):
@@ -474,6 +480,7 @@ def main() -> None:
 
                 signal_absolute_errors = load_signal_absolute_errors(episode_uid, spline_path, cfg)
                 absolute_error_chunks.append(signal_absolute_errors["position"].reshape(-1))
+                framewise_mae_65d_chunks.append(np.mean(signal_absolute_errors["position"], axis=1))
                 for signal_name, error_values in signal_absolute_errors.items():
                     signal_error_chunks[signal_name].append(error_values.reshape(-1))
                     signal_error_by_dimension[signal_name].append(error_values)
@@ -542,6 +549,17 @@ def main() -> None:
         **describe(absolute_error_values, cfg.absolute_error_percentiles),
     }
     absolute_error_distribution_df = pd.DataFrame([absolute_error_payload])
+    framewise_mae_65d_values = (
+        np.concatenate(framewise_mae_65d_chunks)
+        if framewise_mae_65d_chunks
+        else np.empty(0, dtype=np.float64)
+    )
+    framewise_mae_65d_payload = {
+        "metric": "mae_65d_across_all_dataset_frames",
+        "signal_type": "position",
+        **describe(framewise_mae_65d_values, cfg.absolute_error_percentiles),
+    }
+    framewise_mae_65d_distribution_df = pd.DataFrame([framewise_mae_65d_payload])
     signal_error_distribution_rows: list[dict[str, Any]] = []
     signal_error_per_dimension_rows: list[dict[str, Any]] = []
     for signal_name in SIGNAL_ORDERS:
@@ -608,6 +626,9 @@ def main() -> None:
     signal_error_per_episode_df.to_csv(cfg.output_dir / cfg.signal_error_per_episode_csv, index=False)
     signal_error_per_dimension_df.to_csv(cfg.output_dir / cfg.signal_error_per_dimension_csv, index=False)
     signal_error_per_episode_dimension_df.to_csv(cfg.output_dir / cfg.signal_error_per_episode_dimension_csv, index=False)
+    framewise_mae_65d_distribution_df.to_csv(
+        cfg.output_dir / cfg.framewise_mae_65d_distribution_csv, index=False
+    )
 
     resolved = dict(cfg.raw)
     resolved["dataset_root"] = str(cfg.dataset_root)
@@ -636,6 +657,7 @@ def main() -> None:
         "ratio_distribution": ratio_distribution_payload,
         "pair_distributions": distribution_rows,
         "absolute_error_distribution": absolute_error_payload,
+        "framewise_mae_65d_distribution": framewise_mae_65d_payload,
         "signal_error_distributions": signal_error_distribution_rows,
         "outputs": {
             "episode_ratios": cfg.episode_ratios_csv,
@@ -648,6 +670,7 @@ def main() -> None:
             "signal_error_per_episode": cfg.signal_error_per_episode_csv,
             "signal_error_per_dimension": cfg.signal_error_per_dimension_csv,
             "signal_error_per_episode_dimension": cfg.signal_error_per_episode_dimension_csv,
+            "framewise_mae_65d_distribution": cfg.framewise_mae_65d_distribution_csv,
         },
     }
     (cfg.output_dir / cfg.summary_json).write_text(
@@ -664,6 +687,11 @@ def main() -> None:
     print_distribution(
         "Absolute error over all dims/frames/episodes",
         absolute_error_payload,
+        cfg.absolute_error_percentiles,
+    )
+    print_distribution(
+        "Framewise MAE-65D over all dataset frames",
+        framewise_mae_65d_payload,
         cfg.absolute_error_percentiles,
     )
     for payload in signal_error_distribution_rows:

@@ -10,5 +10,8 @@ pyarrow>=14.0
 PyYAML>=6.0
 tqdm>=4.66
 
+# Video decoding, speed-marker overlays, and MP4 encoding for spline visualizations.
+opencv-python-headless>=4.10
+
 # Hugging Face Hub dataset downloads, for example snapshot_download().
 huggingface-hub>=0.24

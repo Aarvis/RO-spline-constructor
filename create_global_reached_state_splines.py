@@ -25,6 +25,7 @@ class SplineConfig:
     initial_internal_knots: int
     max_internal_knots: int
     min_knot_spacing_frames: int
+    max_knot_spacing_frames: int | None
     endpoint_weight: float
     overwrite: bool
     output_dir: Path | None
@@ -76,6 +77,21 @@ def load_config(args: argparse.Namespace) -> SplineConfig:
 
     output_dir_value = args.output_dir or output.get("output_dir")
     output_dir = Path(output_dir_value) if output_dir_value else None
+    min_knot_spacing_frames = int(spline.get("min_knot_spacing_frames", 5))
+    max_knot_spacing_value = spline.get("max_knot_spacing_frames")
+    max_knot_spacing_frames = (
+        None if max_knot_spacing_value is None else int(max_knot_spacing_value)
+    )
+    if min_knot_spacing_frames < 1:
+        raise ValueError("spline.min_knot_spacing_frames must be at least 1")
+    if max_knot_spacing_frames is not None:
+        if max_knot_spacing_frames < 1:
+            raise ValueError("spline.max_knot_spacing_frames must be at least 1 when specified")
+        if max_knot_spacing_frames < min_knot_spacing_frames:
+            raise ValueError(
+                "spline.max_knot_spacing_frames must be greater than or equal to "
+                "spline.min_knot_spacing_frames"
+            )
 
     return SplineConfig(
         dataset_root=Path(dataset_root_value),
@@ -86,7 +102,8 @@ def load_config(args: argparse.Namespace) -> SplineConfig:
         max_internal_knots=int(
             args.max_internal_knots if args.max_internal_knots is not None else spline.get("max_internal_knots", 64)
         ),
-        min_knot_spacing_frames=int(spline.get("min_knot_spacing_frames", 5)),
+        min_knot_spacing_frames=min_knot_spacing_frames,
+        max_knot_spacing_frames=max_knot_spacing_frames,
         endpoint_weight=float(spline.get("endpoint_weight", 1000.0)),
         overwrite=bool(args.overwrite or output.get("overwrite", False)),
         output_dir=output_dir,
@@ -172,6 +189,11 @@ def initial_internal_indices(n: int, count: int, degree: int) -> list[int]:
     return sorted({int(round(v)) for v in values if 0 < int(round(v)) < n - 1})
 
 
+def initial_internal_indices_with_max_spacing(n: int, max_spacing: int) -> list[int]:
+    """Place initial internal knots so adjacent knot locations are at most ``max_spacing`` apart."""
+    return list(range(max_spacing, n - 1, max_spacing))
+
+
 def fit_once(
     x: np.ndarray,
     y: np.ndarray,
@@ -216,8 +238,23 @@ def adaptive_fit_spline(
     x = np.linspace(0.0, 1.0, n, dtype=np.float64)
     max_possible_internal = max(0, n - degree - 1)
     max_internal = min(cfg.max_internal_knots, max_possible_internal)
-    internal = initial_internal_indices(n, cfg.initial_internal_knots, degree)
-    internal = internal[:max_internal]
+    if cfg.max_knot_spacing_frames is None:
+        internal = initial_internal_indices(n, cfg.initial_internal_knots, degree)
+        internal = internal[:max_internal]
+    else:
+        internal = initial_internal_indices_with_max_spacing(n, cfg.max_knot_spacing_frames)
+        if len(internal) > max_possible_internal:
+            raise ValueError(
+                f"Episode {episode_uid} needs {len(internal)} initial internal knots to satisfy "
+                f"max_knot_spacing_frames={cfg.max_knot_spacing_frames}, but degree={degree} "
+                f"allows at most {max_possible_internal}."
+            )
+        if len(internal) > cfg.max_internal_knots:
+            raise ValueError(
+                f"Episode {episode_uid} needs {len(internal)} initial internal knots to satisfy "
+                f"max_knot_spacing_frames={cfg.max_knot_spacing_frames}, but "
+                f"max_internal_knots={cfg.max_internal_knots}."
+            )
     status = "max_knots_reached"
     last_exc: str | None = None
     spline: BSpline | None = None
@@ -400,6 +437,7 @@ def process_episode(episode_dir: Path, cfg: SplineConfig) -> dict[str, Any]:
         "max_internal_knots": int(cfg.max_internal_knots),
         "initial_internal_knots": int(cfg.initial_internal_knots),
         "min_knot_spacing_frames": int(cfg.min_knot_spacing_frames),
+        "max_knot_spacing_frames": cfg.max_knot_spacing_frames,
         "endpoint_weight": float(cfg.endpoint_weight),
         "max_error": float(fit["max_error"]),
         "mean_error": float(fit["mean_error"]),
@@ -493,6 +531,7 @@ def write_run_summary(cfg: SplineConfig, results: list[dict[str, Any]]) -> None:
         "initial_internal_knots": cfg.initial_internal_knots,
         "max_internal_knots": cfg.max_internal_knots,
         "min_knot_spacing_frames": cfg.min_knot_spacing_frames,
+        "max_knot_spacing_frames": cfg.max_knot_spacing_frames,
         "endpoint_weight": cfg.endpoint_weight,
         "save_delta_from_first_state": cfg.save_delta_from_first_state,
         "num_workers": cfg.num_workers,
@@ -517,6 +556,10 @@ def main() -> int:
     print(f"epsilon           : {cfg.epsilon}")
     print(f"error metric      : {cfg.error_metric}")
     print(f"max internal knots: {cfg.max_internal_knots}")
+    print(
+        "max knot spacing : "
+        f"{cfg.max_knot_spacing_frames if cfg.max_knot_spacing_frames is not None else 'disabled'}"
+    )
     print(f"num workers       : {cfg.num_workers}")
     print(f"max episodes      : {cfg.max_episodes if cfg.max_episodes is not None else 'all'}")
     print(f"overwrite         : {cfg.overwrite}")
